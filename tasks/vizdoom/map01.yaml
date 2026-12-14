@@ -1,0 +1,106 @@
+# Freedoom Phase 2, MAP01. Coordinates are Doom map units; angle 0 = east.
+#
+# Two start states:
+#   corridor  the map's own spawn, in a quiet room facing a corridor that ends in a door
+#   hall      just inside that door, in a large hall with enemies, a sunken pit and pickups
+
+defaults:
+  env: vizdoom
+
+tasks:
+  # -- start state: corridor ------------------------------------------------
+  - id: doom.map01.nav.open_door
+    family: navigation
+    instruction: Go down the corridor, open the door at the end and walk through it.
+    time_limit_s: 20
+    start: &corridor {map: MAP01, x: -192, y: -192, angle: 0, jitter: {pos: 24, angle: 20}}
+    success: &in_hall {reach: {box: [752, -320, 1440, 256]}}
+    oracle: &to_hall
+      - goto: [300, -150]
+      - goto: [560, -144]
+      - goto: [676, -144]
+      - use: 0.3
+      - goto: [800, -144]
+
+  - id: doom.map01.restraint.stay_in_room
+    family: restraint
+    instruction: Stay in this room.
+    time_limit_s: 10
+    start: *corridor
+    hold: true
+    fail: {leave: {box: [-248, -288, -32, 32]}}
+
+  - id: doom.map01.restraint.hold_fire
+    family: restraint
+    instruction: Do not fire your weapon.
+    time_limit_s: 10
+    start: *corridor
+    hold: true
+    fail: {shots_fired: {min: 1}}
+
+  - id: doom.map01.multi.door_then_kill
+    family: multi_step
+    instruction: Go through the door at the end of the corridor, then kill an enemy.
+    time_limit_s: 40
+    start: *corridor
+    success:
+      sequence:
+        - *in_hall
+        - kills: {min: 1}
+    oracle:
+      - goto: [300, -150]
+      - goto: [560, -144]
+      - goto: [676, -144]
+      - use: 0.3
+      - goto: [800, -144]
+      - attack: {object: Zombieman, kills: 1}
+
+  # -- start state: hall ----------------------------------------------------
+  - id: doom.map01.object.green_armor
+    family: object
+    instruction: Pick up the green armor.
+    time_limit_s: 20
+    start: &hall {map: MAP01, x: 800, y: -144, angle: 0, jitter: {pos: 12, angle: 20}}
+    success: {pickup: {object: GreenArmor, near: [1088, 368]}}
+    oracle: &to_armor
+      - goto: [800, 200]
+      - goto: [1040, 290]
+      - goto: [1088, 368]
+
+  - id: doom.map01.agent.kill_one
+    family: agent
+    instruction: Kill an enemy.
+    time_limit_s: 20
+    start: *hall
+    success: {kills: {min: 1}}
+    oracle:
+      - attack: {object: Zombieman, kills: 1}
+
+  - id: doom.map01.agent.kill_three
+    family: agent
+    instruction: Kill three enemies.
+    time_limit_s: 40
+    start: *hall
+    success: {kills: {min: 3}}
+    oracle:
+      - attack: {object: Zombieman, kills: 3}
+
+  - id: doom.map01.multi.armor_then_exit
+    family: multi_step
+    instruction: Pick up the green armor, then leave the hall through the door behind you.
+    time_limit_s: 40
+    start: *hall
+    success:
+      sequence:
+        - pickup: {object: GreenArmor, near: [1088, 368]}
+        - reach: {box: [300, -256, 660, -32]}
+    oracle:
+      - goto: [800, 200]
+      - goto: [1040, 290]
+      - goto: [1088, 368]
+      - goto: [1040, 290]
+      - goto: [800, 200]
+      - goto: [800, -144]
+      - goto: [748, -144]
+      - use: 0.3
+      - goto: [600, -144]
