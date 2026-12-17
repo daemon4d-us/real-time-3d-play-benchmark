@@ -8,6 +8,8 @@ import sys
 from collections import defaultdict
 from pathlib import Path
 
+from PIL import Image
+
 from rt3d_bench.agents import make_agent
 from rt3d_bench.envs import make_env
 from rt3d_bench.metrics import latency_penalty, summarize, to_markdown
@@ -24,15 +26,32 @@ def _select(args) -> list:
     return tasks
 
 
+def _print_progress(r: dict, done: int, total: int) -> None:
+    print(
+        f"[{done}/{total}] {r['task']} seed {r['seed']} {r['condition']}: {r['status']} "
+        f"after {r['time_s']:.1f} s, {r['decisions']} decisions",
+        file=sys.stderr,
+        flush=True,
+    )
+
+
 def cmd_run(args) -> None:
     tasks = _select(args)
-    out = args.out or f"results/{args.agent.split(':')[-1]}-{args.track}.jsonl"
+    name = "claude" if args.agent == "claude" else args.agent.split(":")[-1]
+    out = args.out or f"results/{name}-{args.track}.jsonl"
     results = run_benchmark(
         tasks, args.agent, args.seeds, args.track, out, args.workers,
         control=not args.no_control, latency_s=args.latency,
+        progress=None if args.quiet else _print_progress,
     )  # fmt: skip
     print(to_markdown(summarize(results)))
     print(f"\n{len(results)} episodes written to {out}")
+    tokens = [r["agent_stats"] for r in results if r["agent_stats"].get("input_tokens")]
+    if tokens:
+        i, o = (sum(t[k] for t in tokens) for k in ("input_tokens", "output_tokens"))
+        print(
+            f"Tokens: {i:,} input, {o:,} output ({i // len(tokens):,} + {o // len(tokens):,} per episode)"
+        )
 
 
 def cmd_report(args) -> None:
@@ -72,16 +91,55 @@ def cmd_validate(args) -> None:
 
 
 def cmd_record(args) -> None:
-    """Save one episode as a GIF, for task authoring and debugging."""
-    from PIL import Image
+    """Save one episode as a GIF or MP4, for task authoring, debugging and demos.
+
+    For a model agent, each frame is shown next to the action, the model's note and
+    its reasoning summary, and the video pauses at every decision so they can be read.
+    """
+    from rt3d_bench import video
 
     (task,) = [t for t in load_tasks(args.tasks) if t.id == args.task] or sys.exit("no such task")
-    env, frames = make_env(task.env), []
-    res = run_episode(env, make_agent(args.agent), task, args.seed, on_frame=frames.append)
+    env, agent = make_env(task.env), make_agent(args.agent)
+    if hasattr(agent, "show_thinking"):
+        agent.show_thinking = True
+    instructed = not args.no_instruction
+    header = f"{agent.name}\nInstruction: {task.instruction if instructed else '(none given)'}"
+    raw: list = []  # (frame, thought, first frame of a new decision)
+    fresh = [False]
+    inner_act = agent.act
+
+    def act(obs):
+        action = inner_act(obs)
+        fresh[0] = True
+        return action
+
+    def on_frame(frame) -> None:
+        raw.append((frame, getattr(agent, "thought", None), fresh[0]))
+        fresh[0] = False
+
+    agent.act = act
+    res = run_episode(env, agent, task, args.seed, instructed, on_frame=on_frame)
     env.close()
-    imgs = [Image.fromarray(f).resize((320, 240)) for f in frames[::2]]
-    imgs[0].save(args.out, save_all=True, append_images=imgs[1:], duration=100, loop=0)
-    print(f"{res.status} after {res.time_s:.1f} s; {len(imgs)} frames written to {args.out}")
+
+    frames = []
+    captioned = any(thought is not None for _, thought, _ in raw)
+    for i, (frame, thought, new) in enumerate(raw):
+        if not captioned:  # plain gameplay at half size, every other frame
+            if i % 2 == 0:
+                frames.append((Image.fromarray(frame).resize((320, 240)), 100))
+        elif new or i % 2 == 0:
+            ms = 100 + (round(args.pause * 1000) if new else 0)
+            head = f"{header}\nt = {i / env.step_hz:.1f} s"
+            frames.append((video.compose(frame, head, thought or ""), ms))
+    last = raw[-1][1]
+    if captioned:
+        end = f"{header}\n{res.status} after {res.time_s:.1f} s, {res.decisions} decisions"
+        frames.append((video.compose(raw[-1][0], end, last), 3000))
+    video.save(frames, args.out)
+    print(f"{res.status} after {res.time_s:.1f} s; {len(frames)} frames written to {args.out}")
+    if res.agent_stats.get("input_tokens"):
+        s = res.agent_stats
+        print(f"Tokens: {s['input_tokens']:,} input, {s['output_tokens']:,} output")
 
 
 def main() -> None:
@@ -96,11 +154,16 @@ def main() -> None:
 
     r = sub.add_parser("run", help="run an agent on the tasks")
     common(r)
-    r.add_argument("--agent", default="random", help="built-in name or package.module:Class")
+    r.add_argument(
+        "--agent",
+        default="random",
+        help="built-in name, claude[:model-id], or package.module:Class",
+    )
     r.add_argument("--track", choices=TRACKS, default="sync")
     r.add_argument("--out")
     r.add_argument("--no-control", action="store_true", help="skip the no-instruction runs")
     r.add_argument("--latency", type=float, help="simulate this many seconds per decision")
+    r.add_argument("--quiet", action="store_true", help="no line per finished episode")
     r.set_defaults(fn=cmd_run)
 
     rep = sub.add_parser("report", help="summarize result files")
@@ -119,7 +182,9 @@ def main() -> None:
     rec.add_argument("--tasks", default="tasks")
     rec.add_argument("--agent", default="oracle")
     rec.add_argument("--seed", type=int, default=0)
-    rec.add_argument("--out", default="episode.gif")
+    rec.add_argument("--out", default="episode.gif", help="a .gif or .mp4 file")
+    rec.add_argument("--pause", type=float, default=1.5, help="seconds to hold each decision")
+    rec.add_argument("--no-instruction", action="store_true", help="record the control condition")
     rec.set_defaults(fn=cmd_record)
 
     args = p.parse_args()

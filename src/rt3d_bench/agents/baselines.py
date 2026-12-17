@@ -41,4 +41,4 @@ class ForwardAgent:
         self.rng = np.random.default_rng(seed)
 
     def act(self, obs: Observation) -> Action:
-        return Action.of("forward", turn=float(self.rng.normal(0, 8)), repeat=4)
+        return Action.of("forward", turn=float(self.rng.normal(0, 32)), repeat=4)

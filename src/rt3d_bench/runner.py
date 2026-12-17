@@ -18,7 +18,7 @@ import math
 import time
 from collections.abc import Callable, Iterable
 from concurrent.futures import ProcessPoolExecutor
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field, replace
 from multiprocessing.util import Finalize
 from pathlib import Path
 
@@ -50,6 +50,7 @@ class EpisodeResult:
     late_steps: int  # real-time track: steps that repeated a stale action
     latency_mean_s: float
     latency_p95_s: float
+    agent_stats: dict = field(default_factory=dict)  # e.g. tokens used by a model agent
     version: str = __version__
 
 
@@ -90,6 +91,12 @@ def run_episode(
         action = agent.act(obs)
         took = time.perf_counter() - t0 if latency_s is None else latency_s
         latencies.append(took)
+        if action.done:
+            # The agent says it has finished: stand still until the episode ends,
+            # without asking (or paying for) any more decisions.
+            while status is None:
+                advance(NOOP)
+            break
         if track == "realtime":
             for _ in range(max(0, math.ceil(took / period) - 1)):
                 if status is None:
@@ -99,6 +106,9 @@ def run_episode(
         for _ in range(action.repeat):
             if status is None:
                 advance(current)
+            # `turn` is a one-off rotation at the start of the action, so held and
+            # late steps keep the buttons but do not turn again.
+            current = replace(current, turn=0.0)
 
     return EpisodeResult(
         task=task.id, family=task.family, env=task.env, agent=agent.name, track=track,
@@ -106,6 +116,7 @@ def run_episode(
         success=status == "success", status=status, time_s=round(env.time_s, 3),
         steps=steps, decisions=len(latencies), late_steps=late,
         latency_mean_s=float(np.mean(latencies)), latency_p95_s=float(np.percentile(latencies, 95)),
+        agent_stats=agent.episode_stats() if hasattr(agent, "episode_stats") else {},
     )  # fmt: skip
 
 
@@ -146,21 +157,34 @@ def run_benchmark(
     workers: int = 1,
     control: bool = True,
     latency_s: float | None = None,
+    progress: Callable[[dict, int, int], None] | None = None,
     **env_kwargs,
 ) -> list[dict]:
-    """Run every task x seed, with the instruction and (if `control`) without it."""
+    """Run every task x seed, with the instruction and (if `control`) without it.
+
+    `progress` is called after each episode with (result, episodes done, episodes total).
+    """
     jobs = [
         (t, s, inst, agent_spec, track, latency_s, env_kwargs)
         for t in tasks
         for inst in ([True, False] if control else [True])
         for s in range(seeds)
     ]
+    results: list[dict] = []
+
+    def collect(stream) -> None:
+        for r in stream:
+            results.append(r)
+            if progress is not None:
+                progress(r, len(results), len(jobs))
+
     if workers > 1:
         with ProcessPoolExecutor(workers, initializer=_init_worker) as pool:
-            results = list(pool.map(_run_job, jobs, chunksize=8))
+            # Small chunks when reporting, so lines appear as episodes finish.
+            collect(pool.map(_run_job, jobs, chunksize=1 if progress else 8))
     else:
         try:
-            results = [_run_job(j) for j in jobs]
+            collect(_run_job(j) for j in jobs)
         finally:
             _close_worker_env()
     if out is not None:

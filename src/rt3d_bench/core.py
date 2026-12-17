@@ -28,11 +28,14 @@ MAX_REPEAT = 20  # an action can be held for at most 1 s at 20 Hz
 
 @dataclass(frozen=True)
 class Action:
-    """One decision. `turn` is degrees for this step, positive = clockwise (right)."""
+    """One decision. `turn` is degrees, positive = clockwise (right). The runner applies
+    it once, on the first step of the action; `env.step` applies whatever it is given."""
 
     buttons: frozenset[str] = frozenset()
     turn: float = 0.0
     repeat: int = 1  # hold for this many steps before the agent is asked again
+    # The agent has finished: it stands still and is not asked again this episode.
+    done: bool = False
 
     def __post_init__(self) -> None:
         unknown = set(self.buttons) - set(BUTTONS)
@@ -42,8 +45,8 @@ class Action:
         object.__setattr__(self, "repeat", max(1, min(int(self.repeat), MAX_REPEAT)))
 
     @staticmethod
-    def of(*buttons: str, turn: float = 0.0, repeat: int = 1) -> Action:
-        return Action(frozenset(buttons), turn, repeat)
+    def of(*buttons: str, turn: float = 0.0, repeat: int = 1, done: bool = False) -> Action:
+        return Action(frozenset(buttons), turn, repeat, done)
 
 
 NOOP = Action()

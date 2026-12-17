@@ -9,7 +9,8 @@ project gives fast local policies and frontier vision-language models the same
 tasks, scored from game state, in both a synchronous and a real-time track.
 
 Status: ViZDoom + Freedoom MVP. 8 tasks on MAP01, 2 evaluation tracks,
-scripted and random baselines. No model agents and no Unity racer yet.
+scripted and random baselines, and a Claude agent for the synchronous track.
+No Unity racer yet.
 
 ## Quick start
 
@@ -51,12 +52,58 @@ Two **tracks**:
 
 The **latency penalty** is real-time success divided by synchronous success.
 
+## Running a model
+
+Sign in with Anthropic's `ant` CLI, or set an API key. To install the CLI
+(needs Go; on macOS, `brew install anthropics/tap/ant` also works):
+
+```bash
+go install github.com/anthropics/anthropic-cli/v2/cmd/ant@latest
+```
+
+This `ant` is not Apache Ant. If `ant auth login` answers `Buildfile: build.xml
+does not exist!`, the Java build tool is first on your `PATH`: call the new one
+by its full path, `$(go env GOPATH)/bin/ant`.
+
+```bash
+ant auth login                # or: export ANTHROPIC_API_KEY=...
+uv run rt3d run --agent claude --only open_door --seeds 2    # small paid smoke test
+uv run rt3d run --agent claude:claude-sonnet-5-5 --seeds 50  # another model
+```
+
+`--agent claude` uses `claude-opus-5-5` at low effort. Each decision is one API
+call with the previous and current frame, the instruction and the model's last
+5 actions and notes; the model answers with one action held for up to 1 s. The
+run prints total tokens used, and each episode's tokens are in the result file.
+
+Runs call a paid API. A 20 s episode is roughly 40 to 100 calls, and a full run
+is 8 tasks x 50 seeds x 2 conditions = 800 episodes, so start with `--only` and
+a few seeds and read the token line before scaling up. Keep `--workers` low to
+stay inside API rate limits.
+
+To watch a model think, record an episode. Each frame is shown next to the
+action, the model's note and a summary of its reasoning, and the video pauses at
+every decision so the text can be read:
+
+```bash
+uv run rt3d record doom.map01.nav.open_door --agent claude --out door.mp4
+```
+
+Use a `.gif` name for a GIF; `.mp4` needs `ffmpeg`. `--pause` sets how long each
+decision is held, and `--no-instruction` records the control condition. A
+recording is one paid episode.
+
+Refusal fallbacks are off on purpose, so a score always belongs to the model
+named in the results. A refused or malformed decision counts as a no-op and is
+reported as `invalid_decisions`.
+
 ## Writing an agent
 
 An agent sees pixels and the instruction, nothing else:
 
 ```python
 from rt3d_bench import Action, Observation
+
 
 class MyAgent:
     name = "my-agent"
@@ -71,7 +118,10 @@ class MyAgent:
 Run it with `rt3d run --agent my_package.my_module:MyAgent`.
 
 Buttons: `forward backward left right turn_left turn_right attack use speed
-next_weapon prev_weapon`. `turn` is degrees per step, positive is clockwise.
+next_weapon prev_weapon`. `turn` is degrees, positive is clockwise, applied once at the start of the
+action however long `repeat` holds the buttons.
+`done=True` says the agent has finished: it stands still for the rest of the
+episode and is not asked again.
 `repeat` holds the action for up to 20 steps (1 s) before the agent is asked
 again, which keeps API-model runs affordable.
 
@@ -106,7 +156,8 @@ src/rt3d_bench/
   envs/vizdoom_env.py  ViZDoom + Freedoom environment
   runner.py            synchronous and real-time episode loops, parallel runs
   metrics.py           success, steerability, latency penalty, confidence intervals
-  agents/              random, forward, noop baselines and the scripted bot
+  agents/              random, forward, noop baselines, the scripted bot, Claude
+  video.py             episode recordings with the agent's reasoning beside the frame
   cli.py               rt3d run | report | validate | record
 tasks/vizdoom/         task definitions
 ```
